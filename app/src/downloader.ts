@@ -113,7 +113,7 @@ export async function activeDownloadProgress(): Promise<{ video_id: string; perc
 // user's custom channel name and so every produced file shares a known base —
 // that's what lets cleanup find sidecars (.nfo, thumbnails, subtitles).
 
-export async function renderOutputTemplate(videoId: string, template: string): Promise<string> {
+export async function renderOutputTemplate(userId: number, videoId: string, template: string): Promise<string> {
   const row = await database.prepare(`
     SELECT v.title, v.published_at, v.channel_id,
            COALESCE(c.custom_title, c.title) AS channel_title,
@@ -134,6 +134,15 @@ export async function renderOutputTemplate(videoId: string, template: string): P
     month: date.slice(5, 7),
     day: date.slice(8, 10),
   };
+  // Tags are per profile, so only the requesting profile's tags name the file.
+  // {tag[0]} is the first tag by name, {tag[1]} the second, and so on.
+  const tags = await database.prepare(`
+    SELECT t.name FROM video_tags vt
+    JOIN tags t ON t.id = vt.tag_id AND t.user_id = ?
+    WHERE vt.video_id = ?
+    ORDER BY t.name COLLATE NOCASE
+  `).all(userId, videoId) as { name: string }[];
+  tags.forEach((tag, index) => { values[`tag[${index}]`] = tag.name; });
   return renderDownloadOutputTemplate(template, values, videoId);
 }
 
@@ -647,12 +656,16 @@ function currentBase(path: string): string | null {
 }
 
 async function renamePlans(template: string): Promise<RenamePlan[]> {
-  const rows = await database.prepare("SELECT video_id, path FROM downloads WHERE status='done' AND path IS NOT NULL").all() as { video_id: string; path: string }[];
+  // Tags naming the file are per profile: use the first owner of the shared
+  // download so a rename keeps the {tag[n]} tokens of our fork.
+  const rows = await database.prepare(`SELECT d.video_id, d.path,
+      (SELECT o.user_id FROM download_owners o WHERE o.video_id = d.video_id ORDER BY o.user_id LIMIT 1) AS owner_id
+    FROM downloads d WHERE d.status='done' AND d.path IS NOT NULL`).all() as { video_id: string; path: string; owner_id: number | null }[];
   const plans: RenamePlan[] = [];
   for (const row of rows) {
     const oldBase = currentBase(row.path);
     if (!oldBase || !existsSync(row.path)) continue;
-    const newBase = await renderOutputTemplate(row.video_id, template);
+    const newBase = await renderOutputTemplate(row.owner_id ?? 0, row.video_id, template);
     if (newBase !== oldBase) plans.push({ videoId: row.video_id, path: row.path, oldBase, newBase });
   }
   return plans;
@@ -1098,7 +1111,7 @@ async function writeNfoFile(videoId: string, base: string) {
 
 async function runDownload(userId: number, videoId: string, s: DlSettings) {
   const format = downloadFormat(String(s.quality), s.compatible_format === 1, preferredAudioLanguage(userId));
-  const base = await renderOutputTemplate(videoId, String(s.output_template));
+  const base = await renderOutputTemplate(userId, videoId, String(s.output_template));
   mkdirSync(dirname(join(DOWNLOADS_DIR, base)), { recursive: true });
   const baseArgs = [
     `https://www.youtube.com/watch?v=${videoId}`,
