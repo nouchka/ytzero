@@ -57,7 +57,7 @@ const lineLimits: Record<string, number> = {
   "ui/src/apiTypes.ts": 1282,
   "app/src/refresher.ts": 1556,
   "app/src/refreshScheduler.ts": 106,
-  "app/src/downloader.ts": 1430,
+  "app/src/downloader.ts": 1443,
   "app/src/downloadConfig.ts": 169,
   "app/src/downloadStreaming.ts": 299,
   "app/src/youtube.ts": 1316,
